@@ -3,7 +3,11 @@
 Notable changes per release. Dates are release dates; the repository history
 has the full detail.
 
-## Unreleased
+## 1.3.0 — 2026-08-23
+
+One theme: `owb skill install` no longer decides where to install from a list
+it was born with, so agents that did not exist when this version shipped are
+covered too.
 
 ### Changed
 
