@@ -3,6 +3,45 @@
 Notable changes per release. Dates are release dates; the repository history
 has the full detail.
 
+## Unreleased
+
+### Changed
+
+- **`owb skill install` no longer depends on a hardcoded agent list.** It knew
+  four agents (Claude Code, Codex, Cursor, OpenCode) and `--to` *rejected* any
+  other name, so every new SKILL.md-compatible CLI — Kimi, Qwen Code, iFlow,
+  Gemini CLI — needed an owb release before it could be covered. Coverage is
+  now three layers: the known table (expanded, and with the right paths), a
+  scan of every `~/.<tool>/skills/` and `~/.config/<tool>/skills/` that already
+  exists, and a `~/.<name>/skills/` fallback for any name passed to `--to`. An
+  agent released after this version installs with no owb change at all.
+- **OpenCode's path was wrong.** Global skills live in
+  `~/.config/opencode/skills/`, not `~/.opencode/skills/`, so detecting OpenCode
+  installed the skill somewhere it never reads. `.opencode/skills/` is still
+  used for `--project`, which is where it is correct.
+- **Cursor is reported as project-level only.** It has no user-level skills
+  directory; `owb skill install` now says so and points at `--project` instead
+  of silently writing a copy nothing loads.
+- **`~/.agents/skills/` is supported**, and installing there skips Codex's and
+  Gemini's own directories, which alias it — otherwise the same skill shows up
+  twice.
+
+### Added
+
+- **`owb skill print`** writes `SKILL.md` to stdout, for agents that have no
+  skills directory at all: paste it into whatever rules file they do read.
+- **`owb skill install --link`** symlinks the package's skill source instead of
+  copying it, so `npm i -g open-web-bridge@latest` updates every installed copy
+  by itself and the second step drops out of the upgrade. Not the default: some
+  agents do not follow symlinks (iFlow), and Windows needs developer mode for
+  them — where the link cannot be made, it falls back to a copy and says so. A
+  later plain `owb skill install` correctly replaces the link with a copy
+  instead of writing through it into the package.
+- **The skill installs through `npx skills` too** — verified that
+  `vercel-labs/skills`, which carries adapters for 75+ agents, discovers this
+  repository's skill as-is: `npx skills add woniu9524/open-web-bridge -g -y`.
+  Documented in both READMEs; no code change was needed.
+
 ## 1.2.1 — 2026-08-16
 
 Follow-up to 1.2.0: an independent review reproduced three real defects in that

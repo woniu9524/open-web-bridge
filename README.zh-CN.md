@@ -116,10 +116,30 @@ owb setup                    # 引导：扩展安装路径、装 skill、连通�
 平时用的那个浏览器，因为登录态在那儿，而这正是本项目的意义所在，命令行代劳不了。
 
 装完跑一次 `owb` 自检，两个 ✓ 就绪。然后 `owb skill install` 会把 skill 装给
-**检测到的每一个 agent**——Claude Code（`~/.claude/skills/`）、Codex CLI
-（`~/.codex/skills/`）、Cursor（`~/.cursor/skills/`）、OpenCode
-（`~/.opencode/skills/`）。想自己指定就 `--to claude,codex`，`--project` 只装到
-当前项目，`--dir <path>` 装到任意位置。
+**检测到的每一个 agent**——Claude Code、Codex CLI、Kimi CLI、Qwen Code、
+iFlow CLI、Gemini CLI、OpenCode（`~/.config/opencode/`）、Cursor（只有项目级），
+以及多家共用的 `~/.agents/skills/`。检测不是一张写死的名单：家目录下任何已经存在
+的 `~/.<工具>/skills/` 或 `~/.config/<工具>/skills/` 都算，所以本版之后才出的新
+agent 也能直接装上，不用等 owb 发版。
+
+想自己指定就 `--to kimi,codex`——**名字随便写**，owb 没听说过的会装到
+`~/.<名字>/skills/`；`--project` 只装到当前项目，`--dir <path>` 装到任意位置。
+`--link` 用软链接代替复制，指向包里的 skill 源，之后
+`npm i -g open-web-bridge@latest` 升级完，装出去的每一份都自动是新版，不用再跑
+一遍——建不了软链接的环境会自动退回复制。碰上压根没有 skills 目录的 agent，用
+`owb skill print` 把 SKILL.md 打到标准输出，贴进它自己的规则文件即可。
+
+### 用 `npx skills` 装
+
+这个 skill 就是一个标准 Agent Skill，所以认识 75+ 个 agent 的
+[`npx skills`](https://github.com/vercel-labs/skills) 可以直接从本仓库装：
+
+```bash
+npx skills add woniu9524/open-web-bridge -g -y
+```
+
+它只装 skill 本身；CLI 和扩展由 agent 第一次读到这个 skill 时自己引导安装
+（`npm i -g open-web-bridge`，然后 `owb setup`）。
 
 之后可以用 `owb update check` 对比 npm 上的最新版本，有新版会打印升级步骤——
 skill 也教了 agent 在任务收尾时跑一次，所以有更新你不用自己盯。

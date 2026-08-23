@@ -621,36 +621,121 @@ const SKILL_SRC = path.join(PKG_ROOT, "owb-skills", "owb");
 // （一键安装 + 自动更新，无需开发者模式）。留空则只引导本地加载。
 const STORE_URL = "";
 
-// Agent Skills 已是跨工具格式：Claude Code / Codex / Cursor / OpenCode 各读各的
-// 目录。装到哪取决于用户装了哪些工具——检测规则从简：家目录下存在该工具的
-// 配置目录（~/.claude 等）即视为装了。写死 ~/.claude 的老行为是它的特例。
+// Agent Skills 是跨工具通用格式，各家只在「装到哪个目录」上有分歧。写死一张
+// 白名单挡不住新工具（Kimi / Qwen / iFlow …都是发版之后才出现的），所以覆盖
+// 分三层：
+//   1. 已知表：给准确路径和一个像样的名字。绝大多数守 ~/.<id>/skills/ 这个
+//      约定，OpenCode 走 XDG，Cursor 只认项目级，.agents 是多家共用的目录。
+//   2. 目录扫描：~/.X/skills 和 ~/.config/X/skills 里已经存在的都算数——新
+//      agent 只要守 SKILL.md 约定就能被装上，不用等 owb 发版。
+//   3. --to 认不出的名字不报错，回退 ~/.<id>/skills/——事实约定就是它，报错
+//      只会把「owb 还没听说过的工具」挡在门外。
+// 检测规则仍然从简：家目录下存在该工具的配置目录即视为装了。
 const SKILL_AGENTS = {
-  claude:   { dir: ".claude",   label: "Claude Code" },
-  codex:    { dir: ".codex",    label: "Codex CLI" },
-  cursor:   { dir: ".cursor",   label: "Cursor" },
-  opencode: { dir: ".opencode", label: "OpenCode" },
+  claude:   { label: "Claude Code" },
+  codex:    { label: "Codex CLI", aliasOf: "agents" },
+  gemini:   { label: "Gemini CLI", aliasOf: "agents" },
+  kimi:     { label: "Kimi CLI" },
+  qwen:     { label: "Qwen Code" },
+  iflow:    { label: "iFlow CLI" },
+  cursor:   { label: "Cursor", userLevel: false },
+  opencode: { label: "OpenCode", home: ".config/opencode", project: ".opencode" },
+  agents:   { label: "shared ~/.agents (Codex / Gemini / Copilot …)", home: ".agents", project: ".agents" },
 };
+
+// --to 的取值会直接拼进路径，挡掉 ../ 之类
+const AGENT_ID_RE = /^[a-z0-9][a-z0-9._-]*$/;
 
 function homeDir() {
   return process.env.HOME || process.env.USERPROFILE || "";
 }
 
+function relJoin(base, rel) {
+  return path.join(base, ...String(rel).split("/"));
+}
+
+// 第二层：扫出所有已经存在 skills/ 子目录的配置目录。已经有这个目录，就说明
+// 那个工具支持 skills 且用户在用，装进去必然生效——名字认不认识都无所谓。
+let _scanCache = null;
+function scanAgentDirs() {
+  if (_scanCache) return _scanCache;
+  const out = new Map(); // id -> 相对家目录的配置目录
+  _scanCache = out;
+  const home = homeDir();
+  if (!home) return out;
+  for (const prefix of ["", ".config/"]) {
+    const base = prefix ? path.join(home, ".config") : home;
+    let entries;
+    try {
+      entries = fs.readdirSync(base, { withFileTypes: true });
+    } catch (e) {
+      continue;
+    }
+    for (const e of entries) {
+      if (!e.isDirectory()) continue;
+      const id = e.name.replace(/^\./, "").toLowerCase();
+      if (!id || id === "config" || !AGENT_ID_RE.test(id)) continue;
+      if (out.has(id)) continue;
+      if (!fs.existsSync(path.join(base, e.name, "skills"))) continue;
+      out.set(id, prefix + e.name);
+    }
+  }
+  return out;
+}
+
+function agentSpec(id) {
+  const known = SKILL_AGENTS[id];
+  const s = known || {};
+  const fallbackHome = known ? "." + id : (scanAgentDirs().get(id) || "." + id);
+  return {
+    id,
+    label: s.label || id,
+    home: s.home !== undefined ? s.home : fallbackHome,
+    project: s.project !== undefined ? s.project : "." + id,
+    userLevel: s.userLevel !== false,
+    aliasOf: s.aliasOf || null,
+  };
+}
+
 function detectAgents() {
   const home = homeDir();
   if (!home) return [];
-  return Object.keys(SKILL_AGENTS).filter((a) =>
-    fs.existsSync(path.join(home, SKILL_AGENTS[a].dir)));
+  const ids = Object.keys(SKILL_AGENTS)
+    .filter((id) => fs.existsSync(relJoin(home, agentSpec(id).home)));
+  for (const id of scanAgentDirs().keys()) if (!ids.includes(id)) ids.push(id);
+  return ids;
 }
 
 function skillDest(agent, toProject) {
-  const base = toProject ? process.cwd() : homeDir();
-  return base ? path.join(base, SKILL_AGENTS[agent].dir, "skills", "owb") : null;
+  const spec = agentSpec(agent);
+  if (toProject) return path.join(relJoin(process.cwd(), spec.project), "skills", "owb");
+  const home = homeDir();
+  if (!home || !spec.userLevel) return null;
+  return path.join(relJoin(home, spec.home), "skills", "owb");
 }
 
 // 装 skill：默认装到每个检测到的 agent（--to 指定 agent，--project 装进当前
 // 项目，--dir 指定任意 skills 父目录）。检测不到任何 agent 时回退 Claude ——
 // 报错要求用户先装 agent 反而挡住「先装 owb 再装 agent」的顺序。
-function installSkill({ toProject, to, dir }) {
+// 装之前先清掉旧的落点。只有「旧落点是个软链接」这一种情况必须清：不清的话
+// cpSync 会顺着链接把内容写回 npm 包里的源目录（源和目标同一个，直接报错）。
+function clearDest(dest) {
+  let st;
+  try {
+    st = fs.lstatSync(dest);
+  } catch (e) {
+    return;
+  }
+  if (!st.isSymbolicLink()) return;
+  // Windows 上目录软链接/junction 得用 rmdir 删，unlink 会 EPERM
+  try {
+    fs.unlinkSync(dest);
+  } catch (e) {
+    fs.rmdirSync(dest);
+  }
+}
+
+function installSkill({ toProject, to, dir, link }) {
   if (!fs.existsSync(SKILL_SRC)) {
     process.stderr.write(`error SKILL_MISSING: no skill bundled in the package (${SKILL_SRC})\n`);
     process.exitCode = 1;
@@ -663,10 +748,10 @@ function installSkill({ toProject, to, dir }) {
     let agents;
     if (to) {
       agents = String(to).split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
-      const bad = agents.filter((a) => !SKILL_AGENTS[a]);
+      const bad = agents.filter((a) => !AGENT_ID_RE.test(a));
       if (bad.length) {
         throw new UsageError(
-          `--to: unknown agent ${bad.join(", ")} (valid: ${Object.keys(SKILL_AGENTS).join(", ")})`);
+          `--to: not a usable agent name: ${bad.join(", ")} (letters, digits, . _ - only)`);
       }
     } else {
       agents = detectAgents();
@@ -674,22 +759,58 @@ function installSkill({ toProject, to, dir }) {
         agents = ["claude"];
         if (homeDir()) {
           process.stdout.write(
-            "no agent config directory detected (~/.claude, ~/.codex, ~/.cursor, ~/.opencode) - defaulting to Claude Code\n");
+            "no agent config directory detected under the home directory - defaulting to Claude Code\n");
         }
       }
     }
+    // ~/.agents 是多家共用的目录：Codex / Gemini 既读自己的目录也读它，两边
+    // 都装会让同一个 skill 出现两遍，所以装了 .agents 就跳过它们自己的。
+    if (!toProject && agents.includes("agents")) {
+      const aliased = agents.filter((a) => agentSpec(a).aliasOf === "agents");
+      if (aliased.length) {
+        agents = agents.filter((a) => !aliased.includes(a));
+        process.stdout.write(
+          `· ${aliased.map((a) => agentSpec(a).label).join(", ")}: read ~/.agents/skills too, skipping their own directory to avoid a duplicate copy\n`);
+      }
+    }
+    const projectOnly = agents.filter((a) => !skillDest(a, toProject));
     dests = [...new Set(agents.map((a) => skillDest(a, toProject)).filter(Boolean))];
     if (!dests.length) {
-      process.stderr.write("error NO_HOME: cannot locate a home directory; use --project or --dir\n");
+      if (projectOnly.length) {
+        process.stderr.write(
+          `error PROJECT_ONLY: ${projectOnly.map((a) => agentSpec(a).label).join(", ")} only read project-level skills; run this with --project from inside the project\n`);
+      } else {
+        process.stderr.write("error NO_HOME: cannot locate a home directory; use --project or --dir\n");
+      }
       process.exitCode = 1;
       return [];
     }
+    for (const a of projectOnly) {
+      process.stdout.write(
+        `· ${agentSpec(a).label}: project-level skills only, run with --project from inside the project\n`);
+    }
   }
+  const done = [];
   for (const dest of dests) {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
+    clearDest(dest);
+    // --link：软链接到包里的 skill 源，`npm i -g` 升级完就自动是新版，不用再
+    // 跑一次 install。不做默认——有 agent 认不出软链接（iFlow #362），Windows
+    // 上没开发者模式也建不了，所以建失败就退回复制。
+    if (link) {
+      try {
+        fs.rmSync(dest, { recursive: true, force: true });
+        fs.symlinkSync(SKILL_SRC, dest, process.platform === "win32" ? "junction" : "dir");
+        done.push({ dest, linked: true });
+        continue;
+      } catch (e) {
+        process.stdout.write(`· ${dest}: symlink failed (${e.code || e.message}), copying instead\n`);
+      }
+    }
     fs.cpSync(SKILL_SRC, dest, { recursive: true });
+    done.push({ dest, linked: false });
   }
-  return dests;
+  return done;
 }
 
 function cmdSkill(sub, opts) {
@@ -697,12 +818,31 @@ function cmdSkill(sub, opts) {
     process.stdout.write(SKILL_SRC + "\n");
     return;
   }
-  if (sub && sub !== "install") {
-    throw new UsageError(`owb skill: unknown subcommand ${sub} (available: install / path)`);
+  // print：兜底出口。不支持 skills、只读规则文件的 agent，把这段贴进它的
+  // AGENTS.md / 规则里就行；references/ 用 `owb skill path` 拿目录自取。
+  if (sub === "print") {
+    const trunk = path.join(SKILL_SRC, "SKILL.md");
+    if (!fs.existsSync(trunk)) {
+      process.stderr.write(`error SKILL_MISSING: no skill bundled in the package (${SKILL_SRC})\n`);
+      process.exitCode = 1;
+      return;
+    }
+    process.stdout.write(fs.readFileSync(trunk, "utf8"));
+    return;
   }
-  const dests = installSkill(opts);
-  if (dests.length) {
-    for (const d of dests) process.stdout.write(`✓ skill installed to ${d}\n`);
+  if (sub && sub !== "install") {
+    throw new UsageError(`owb skill: unknown subcommand ${sub} (available: install / path / print)`);
+  }
+  const done = installSkill(opts);
+  if (done.length) {
+    for (const d of done) {
+      process.stdout.write(d.linked
+        ? `✓ skill linked to ${d.dest}  ->  ${SKILL_SRC}\n`
+        : `✓ skill installed to ${d.dest}\n`);
+    }
+    if (done.some((d) => d.linked)) {
+      process.stdout.write("  Linked copies follow the package, so `npm i -g open-web-bridge@latest` is enough to update them.\n");
+    }
     process.stdout.write("  Start a new agent session for it to take effect.\n");
   }
 }
@@ -731,15 +871,23 @@ async function cmdSetup(ctl, autostart) {
   const detected = detectAgents();
   if (detected.length) {
     for (const a of detected) {
+      const spec = agentSpec(a);
       const dest = skillDest(a, false);
-      const ok = dest && fs.existsSync(path.join(dest, "SKILL.md"));
-      out.write(`   ${ok ? "✓" : "·"} ${SKILL_AGENTS[a].label}: ${ok ? `installed (${dest})` : "detected, skill not installed"}\n`);
+      if (!dest) {
+        out.write(`   · ${spec.label}: detected, project-level skills only (owb skill install --project)\n`);
+        continue;
+      }
+      const ok = fs.existsSync(path.join(dest, "SKILL.md"));
+      out.write(`   ${ok ? "✓" : "·"} ${spec.label}: ${ok ? `installed (${dest})` : "detected, skill not installed"}\n`);
     }
   } else {
-    out.write("   (no agent config directory detected: ~/.claude, ~/.codex, ~/.cursor, ~/.opencode)\n");
+    out.write("   (no agent config directory detected under the home directory: ~/.claude, ~/.codex,\n");
+    out.write("    ~/.kimi, ~/.qwen, ~/.gemini, ~/.config/opencode, …)\n");
   }
   out.write("   Run: owb skill install                 (installs for every agent detected above)\n");
-  out.write("   Or:  --to claude,codex (pick agents) / --project (this project only) / --dir <path>\n");
+  out.write("   Or:  --to claude,kimi (any agent name works, known or not) / --project (this project\n");
+  out.write("        only) / --dir <path> / --link (symlink, so npm upgrades reach it on their own).\n");
+  out.write("        owb skill print dumps SKILL.md for agents that have no skills directory.\n");
 
   // 3. 连通性自检
   out.write("\n3. Self-check\n");
@@ -819,7 +967,7 @@ async function cmdUpdate(sub) {
     process.stdout.write(
       `⬆ update available: ${PKG_INFO.version} -> ${latest}\n` +
       `  1. npm i -g ${PKG_INFO.name}@latest    new CLI + daemon + extension files + skill source\n` +
-      `  2. owb skill install                  refresh the installed skill copies\n` +
+      `  2. owb skill install                  refresh the installed skill copies (skip it if you installed with --link)\n` +
       `  3. owb daemon-stop                    old daemon exits; the new one starts on the next command\n` +
       `  4. owb reload-ext                     dev-mode (Load unpacked) extension reloads the new files;\n` +
       `                                        store installs update themselves - skip this step\n`);
@@ -845,7 +993,8 @@ function printHelp(groupName) {
     out.push("");
     out.push("  owb setup              setup walkthrough (run this first)");
     out.push("  owb                    self-check: daemon and extension connection");
-    out.push("  owb skill install      install the skill for every detected agent (--to claude,codex / --project / --dir <path>)");
+    out.push("  owb skill install      install the skill for every detected agent (--to claude,kimi / --project / --dir <path> / --link)");
+    out.push("  owb skill print        print SKILL.md to stdout (for agents that have no skills directory)");
     out.push("  owb update check       check npm for a newer version (prints the upgrade steps)");
     out.push("  owb help <group>       details for one group");
     out.push("  owb call <tool> --args '<json>'   call any underlying tool directly");
@@ -1123,6 +1272,7 @@ async function main() {
         toProject: args.project === true,
         to: args.to,
         dir: args.dir,
+        link: args.link === true,
       });
     } catch (e) {
       process.stderr.write(`usage error: ${e.message}\n`);

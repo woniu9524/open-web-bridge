@@ -123,10 +123,32 @@ project. No command line can do it for you.
 
 Then run `owb` once as a self-check; two ✓ means you are ready. Finally
 `owb skill install` installs the skill for **every agent it detects** — Claude
-Code (`~/.claude/skills/`), Codex CLI (`~/.codex/skills/`), Cursor
-(`~/.cursor/skills/`), OpenCode (`~/.opencode/skills/`). Use
-`--to claude,codex` to pick agents yourself, `--project` to install into the
-current project only, or `--dir <path>` for anywhere else.
+Code, Codex CLI, Kimi CLI, Qwen Code, iFlow CLI, Gemini CLI, OpenCode
+(`~/.config/opencode/`), Cursor (project-level only), and the shared
+`~/.agents/skills/`. Detection is not a fixed list: any `~/.<tool>/skills/` or
+`~/.config/<tool>/skills/` that already exists counts too, so an agent released
+after this version still gets the skill without waiting for an owb release.
+
+Use `--to kimi,codex` to pick agents yourself — **any name works**, one owb has
+never heard of installs to `~/.<name>/skills/` — `--project` to install into the
+current project only, or `--dir <path>` for anywhere else. `--link` symlinks the
+package's skill source instead of copying it, so a later
+`npm i -g open-web-bridge@latest` updates every installed copy on its own — it
+falls back to a copy wherever symlinks are unavailable. For an agent with no
+skills directory at all, `owb skill print` writes SKILL.md to stdout, ready to
+paste into whatever rules file it does read.
+
+### Installing the skill with `npx skills`
+
+The skill is a plain Agent Skill, so [`npx skills`](https://github.com/vercel-labs/skills) —
+which knows 75+ agents — can install it straight from this repository:
+
+```bash
+npx skills add woniu9524/open-web-bridge -g -y
+```
+
+That installs the skill and nothing else; the agent bootstraps the rest
+(`npm i -g open-web-bridge`, then `owb setup`) the first time it reads it.
 
 Later, `owb update check` compares your install against npm and prints the
 upgrade steps when a newer version exists — the skill also teaches agents to
